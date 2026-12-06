@@ -1,4 +1,4 @@
-const { createApp, ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } = Vue;
+const { createApp, ref, shallowRef, triggerRef, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } = Vue;
 const { useTokenUsage } = window.RPHubComposables;
 const { createMessageRenderer } = window.RPHubMessageRenderer;
 const { AppNavigation } = window.RPHubLayoutComponents;
@@ -1110,8 +1110,15 @@ const app = createApp({
                 }
             });
         };
-        const globalWorldInfo = ref([]);
-        const worldInfo = ref([]);
+        const globalWorldInfo = shallowRef([]);
+        const worldInfo = shallowRef([]);
+        const worldInfoSearchInput = ref('');
+        const worldInfoSearchQuery = ref('');
+        const worldInfoFilter = ref('all');
+        const worldInfoPage = ref(1);
+        const worldInfoPageSize = ref(30);
+        const worldInfoJumpPage = ref('');
+        let worldInfoSearchTimer = null;
         const globalUiTemplates = ref([]);
         const recentGenerationTimes = ref([]);
         const currentWaitTime = ref('0.0');
@@ -1404,7 +1411,7 @@ const app = createApp({
         // Export Modal State
         const showExportModal = ref(false);
         const exportType = ref(null); // 'presets', 'regex', 'worldinfo', 'uitemplates'
-        const exportItems = ref([]);
+        const exportItems = shallowRef([]);
         const selectedExportIndices = ref(new Set());
 
         // Character Export Modal State
@@ -1469,10 +1476,12 @@ const app = createApp({
                 const element = document.getElementById(elementId);
                 if (!element || typeof Sortable === 'undefined') return;
                 activeSortable?.destroy();
+                const initiallyDisabled = elementId === 'worldinfo-list' && !canDragSortWorldInfo.value;
                 activeSortable = new Sortable(element, {
                     handle: '.sortable-list-handle',
                     draggable: '.sortable-list-item',
                     direction: 'vertical',
+                    disabled: initiallyDisabled,
                     animation: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 260,
                     easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
                     forceFallback: true,
@@ -1488,6 +1497,19 @@ const app = createApp({
                             movedElement,
                             element.children[oldIndex < newIndex ? oldIndex : oldIndex + 1]
                         );
+                        if (elementId === 'worldinfo-list') {
+                            if (!canDragSortWorldInfo.value) return;
+                            const pageOffset = (worldInfoPage.value - 1) * worldInfoPageSize.value;
+                            const realOldIndex = pageOffset + oldIndex;
+                            const realNewIndex = pageOffset + newIndex;
+                            const list = Array.isArray(items.value) ? items.value : [];
+                            if (realOldIndex < 0 || realOldIndex >= list.length || realNewIndex < 0 || realNewIndex >= list.length) return;
+                            const item = list.splice(realOldIndex, 1)[0];
+                            list.splice(realNewIndex, 0, item);
+                            commitWorldInfoChange({ sync: true, save: false });
+                            saveData();
+                            return;
+                        }
                         const item = items.value.splice(oldIndex, 1)[0];
                         items.value.splice(newIndex, 0, item);
                         saveData();
@@ -1780,11 +1802,19 @@ const app = createApp({
                 }
 
                 const savedGlobalWI = await getStoredValue('global_worldinfo');
-                if (savedGlobalWI) globalWorldInfo.value = savedGlobalWI.map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'global' }));
+                if (savedGlobalWI) globalWorldInfo.value = savedGlobalWI.map(entry => normalizeWorldInfoEntry({
+                    ...entry,
+                    keys: Array.isArray(entry?.keys) ? [...entry.keys] : entry?.keys,
+                    scope: 'global'
+                }));
 
                 const savedWI = await getStoredValue('worldinfo');
                 if (savedGlobalWI) {
-                    worldInfo.value = JSON.parse(JSON.stringify(globalWorldInfo.value)).map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'global' }));
+                    worldInfo.value = globalWorldInfo.value.map(entry => normalizeWorldInfoEntry({
+                        ...entry,
+                        keys: Array.isArray(entry?.keys) ? [...entry.keys] : entry?.keys,
+                        scope: 'global'
+                    }));
                 } else if (savedWI) {
                     worldInfo.value = savedWI.map(normalizeWorldInfoEntry);
                 }
@@ -1854,24 +1884,26 @@ const app = createApp({
             }
         };
 
-        // Sync World Info and Regex to Current Character
-        watch(worldInfo, (newVal) => {
-            // 切换或加载角色时世界书本就是“全局 + 该角色”拼出来的，无需反向同步，省下整份世界书的几轮序列化。
-            if (_isApplyingCharacterScopedData) return;
-            const normalized = JSON.parse(JSON.stringify(newVal)).map(normalizeWorldInfoEntry);
-            const globalEntries = normalized.filter(entry => entry.scope === 'global');
-            if (JSON.stringify(globalWorldInfo.value) !== JSON.stringify(globalEntries)) {
+        // Sync World Info explicitly instead of deep-watching every entry on every change.
+        const commitWorldInfoChange = ({ sync = true, save = true } = {}) => {
+            triggerRef(worldInfo);
+            if (sync && !_isApplyingCharacterScopedData) {
+                const entries = Array.isArray(worldInfo.value) ? worldInfo.value : [];
+                const globalEntries = [];
+                const characterEntries = [];
+                for (let i = 0; i < entries.length; i++) {
+                    const entry = entries[i];
+                    if (!entry) continue;
+                    if (entry.scope === 'global') globalEntries.push(entry);
+                    else characterEntries.push(entry);
+                }
                 globalWorldInfo.value = globalEntries;
-            }
-            if (currentCharacterIndex.value !== -1 && characters.value[currentCharacterIndex.value]) {
-                // Only update if different to avoid infinite loops or unnecessary updates
-                const char = characters.value[currentCharacterIndex.value];
-                const characterEntries = normalized.filter(entry => entry.scope !== 'global');
-                if (JSON.stringify(char.worldInfo) !== JSON.stringify(characterEntries)) {
-                    char.worldInfo = characterEntries;
+                if (currentCharacterIndex.value !== -1 && characters.value[currentCharacterIndex.value]) {
+                    characters.value[currentCharacterIndex.value].worldInfo = characterEntries;
                 }
             }
-        }, { deep: true });
+            if (save && _initComplete) debouncedSave();
+        };
 
         watch(regexScripts, (newVal) => {
             const normalized = JSON.parse(JSON.stringify(newVal)).map(script => normalizeRegexScript(script));
@@ -1908,6 +1940,7 @@ const app = createApp({
                 const entry = worldInfo.value.find(w => w.comment === '自动生图');
                 if (entry) {
                     entry.enabled = val;
+                    commitWorldInfoChange();
                 } else {
                     showToast('未找到“自动生图”世界书条目，请确认配置', 'warning');
                 }
@@ -1936,7 +1969,10 @@ const app = createApp({
                 return;
             }
 
-            if (entry) entry.enabled = enabled;
+            if (entry) {
+                entry.enabled = enabled;
+                commitWorldInfoChange();
+            }
         };
 
         const generatedImageTasks = new Map();
@@ -2277,7 +2313,7 @@ const app = createApp({
         ]), () => {
             if (_initComplete && !suspendCharacterAutoSave) debouncedCharacterSave();
         });
-        watch([settings, presets, regexScripts, globalRegexScripts, worldInfo, globalWorldInfo, globalUiTemplates, activeTools, user, recentGenerationTimes], () => {
+        watch([settings, presets, regexScripts, globalRegexScripts, worldInfoSettings, globalUiTemplates, activeTools, user, recentGenerationTimes], () => {
             if (!_initComplete) return;
             debouncedSave();
         }, { deep: true });
@@ -6733,6 +6769,7 @@ const app = createApp({
             }
             // 添加新的到首位
             worldInfo.value.unshift(autoImageGenWIContent);
+            commitWorldInfoChange({ sync: !_isApplyingCharacterScopedData, save: _initComplete });
 
         };
 
@@ -7341,15 +7378,21 @@ const app = createApp({
             return cardUtils.toWorldInfoExportEntry(normalized);
         };
 
+        const cloneWorldInfoEntryShallow = (entry, overrides = {}) => normalizeWorldInfoEntry({
+            ...entry,
+            keys: Array.isArray(entry?.keys) ? [...entry.keys] : entry?.keys,
+            ...overrides
+        });
+
         const getCombinedWorldInfo = (char) => {
             const characterEntries = Array.isArray(char.worldInfo)
-                ? JSON.parse(JSON.stringify(char.worldInfo))
-                    .map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'character' }))
+                ? char.worldInfo
+                    .map(entry => cloneWorldInfoEntryShallow(entry, { scope: 'character' }))
                     .filter(entry => entry.scope !== 'global')
                 : [];
             return [
-                ...JSON.parse(JSON.stringify(globalWorldInfo.value))
-                    .map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'global' })),
+                ...(Array.isArray(globalWorldInfo.value) ? globalWorldInfo.value : [])
+                    .map(entry => cloneWorldInfoEntryShallow(entry, { scope: 'global' })),
                 ...characterEntries
             ];
         };
@@ -7360,8 +7403,7 @@ const app = createApp({
         };
 
         const syncWorldInfoToCurrentCharacter = () => {
-            const char = characters.value[currentCharacterIndex.value];
-            if (char) char.worldInfo = JSON.parse(JSON.stringify(worldInfo.value));
+            commitWorldInfoChange({ sync: true, save: true });
         };
 
         const parseWorldInfoKeysText = cardUtils.parseWorldInfoKeysText;
@@ -8095,6 +8137,141 @@ const app = createApp({
         const classicMemoryPageCount = computed(() => Math.max(1, Math.ceil(classicMemories.value.length / LIST_PAGE_SIZE)));
         watch(classicMemoryPageCount, pageCount => { classicMemoryPage.value = Math.min(classicMemoryPage.value, pageCount); });
         watch(() => currentCharacter.value?.uuid, () => { classicMemoryPage.value = 1; });
+
+        // --- WorldInfo Search, Filter & Pagination ---
+        watch(worldInfoSearchInput, (val) => {
+            clearTimeout(worldInfoSearchTimer);
+            const next = String(val || '');
+            if (!next.trim()) {
+                worldInfoSearchQuery.value = '';
+                return;
+            }
+            worldInfoSearchTimer = setTimeout(() => {
+                worldInfoSearchQuery.value = next;
+            }, 120);
+        });
+        const worldInfoStats = computed(() => {
+            const entries = Array.isArray(worldInfo.value) ? worldInfo.value : [];
+            let global = 0;
+            let bound = 0;
+            let enabled = 0;
+            let disabled = 0;
+            for (let i = 0; i < entries.length; i++) {
+                const entry = entries[i];
+                if (!entry) continue;
+                if (entry.scope === 'global') global++;
+                else bound++;
+                if (entry.enabled) enabled++;
+                else disabled++;
+            }
+            return { total: entries.length, global, bound, enabled, disabled };
+        });
+        const matchesWorldInfoQuery = (entry, queryLower) => {
+            if (!queryLower) return true;
+            if (entry?.comment && String(entry.comment).toLowerCase().includes(queryLower)) return true;
+            if (Array.isArray(entry?.keys)) {
+                for (let i = 0; i < entry.keys.length; i++) {
+                    if (String(entry.keys[i] || '').toLowerCase().includes(queryLower)) return true;
+                }
+            }
+            if (entry?.content && String(entry.content).toLowerCase().includes(queryLower)) return true;
+            return false;
+        };
+        const filteredWorldInfoItems = computed(() => {
+            const entries = Array.isArray(worldInfo.value) ? worldInfo.value : [];
+            const filter = worldInfoFilter.value;
+            const queryLower = worldInfoSearchQuery.value.trim().toLowerCase();
+            if (filter === 'all' && !queryLower) {
+                const all = new Array(entries.length);
+                for (let i = 0; i < entries.length; i++) {
+                    all[i] = { entry: entries[i], index: i };
+                }
+                return all;
+            }
+            const result = [];
+            for (let i = 0; i < entries.length; i++) {
+                const entry = entries[i];
+                if (!entry) continue;
+                if (filter === 'global' && entry.scope !== 'global') continue;
+                if (filter === 'bound' && entry.scope === 'global') continue;
+                if (filter === 'enabled' && !entry.enabled) continue;
+                if (filter === 'disabled' && entry.enabled) continue;
+                if (queryLower && !matchesWorldInfoQuery(entry, queryLower)) continue;
+                result.push({ entry, index: i });
+            }
+            return result;
+        });
+        const worldInfoPageCount = computed(() => Math.max(1, Math.ceil(filteredWorldInfoItems.value.length / worldInfoPageSize.value)));
+        const pagedWorldInfoItems = computed(() => {
+            const total = filteredWorldInfoItems.value.length;
+            if (total === 0) return [];
+            const size = worldInfoPageSize.value;
+            const safePage = Math.max(1, Math.min(worldInfoPage.value, Math.ceil(total / size)));
+            const start = (safePage - 1) * size;
+            return filteredWorldInfoItems.value.slice(start, start + size);
+        });
+        const worldInfoRangeLabel = computed(() => {
+            const filteredTotal = filteredWorldInfoItems.value.length;
+            const allTotal = worldInfoStats.value.total;
+            if (allTotal === 0) return '共 0 条';
+            if (filteredTotal === 0) return `匹配 0 / 共 ${allTotal} 条`;
+            const start = (worldInfoPage.value - 1) * worldInfoPageSize.value + 1;
+            const end = Math.min(filteredTotal, start + pagedWorldInfoItems.value.length - 1);
+            return filteredTotal === allTotal
+                ? `显示 ${start}-${end} / 共 ${allTotal} 条`
+                : `显示 ${start}-${end} / 筛选 ${filteredTotal} 条（共 ${allTotal} 条）`;
+        });
+        const canDragSortWorldInfo = computed(() => (
+            !worldInfoSearchQuery.value.trim() && worldInfoFilter.value === 'all'
+        ));
+        watch([worldInfoSearchQuery, worldInfoFilter, worldInfoPageSize], () => {
+            worldInfoPage.value = 1;
+        });
+        watch(() => currentCharacter.value?.uuid, () => {
+            worldInfoPage.value = 1;
+        });
+        watch(worldInfoPageCount, (pageCount) => {
+            if (worldInfoPage.value > pageCount) worldInfoPage.value = pageCount;
+        });
+        watch(canDragSortWorldInfo, (canSort) => {
+            if (currentView.value === 'worldinfo') {
+                try { activeSortable?.option?.('disabled', !canSort); } catch (_) {}
+            }
+        });
+        const setWorldInfoPage = (page) => {
+            const target = Math.max(1, Math.min(Number(page) || 1, worldInfoPageCount.value));
+            worldInfoPage.value = target;
+            nextTick(() => {
+                const container = document.querySelector('#app > .app-main') || document.querySelector('.management-view')?.parentElement;
+                if (container && container.scrollTop > 180) {
+                    container.scrollTo({ top: 0, behavior: 'smooth' });
+                }
+            });
+        };
+        const jumpWorldInfoPage = () => {
+            const parsed = parseInt(String(worldInfoJumpPage.value || '').trim(), 10);
+            if (!Number.isFinite(parsed) || parsed < 1) {
+                worldInfoJumpPage.value = '';
+                return;
+            }
+            setWorldInfoPage(parsed);
+            worldInfoJumpPage.value = '';
+        };
+        const clearWorldInfoFilters = () => {
+            clearTimeout(worldInfoSearchTimer);
+            worldInfoSearchInput.value = '';
+            worldInfoSearchQuery.value = '';
+            worldInfoFilter.value = 'all';
+            worldInfoPage.value = 1;
+        };
+        const moveWorldInfoToTop = (realIndex) => {
+            const list = Array.isArray(worldInfo.value) ? worldInfo.value : [];
+            if (!Number.isInteger(realIndex) || realIndex <= 0 || realIndex >= list.length) return;
+            const [item] = list.splice(realIndex, 1);
+            list.unshift(item);
+            commitWorldInfoChange({ sync: true, save: true });
+            showToast('已将该世界书条目移到第 1 条', 'success');
+        };
         const displayedClassicMemories = computed(() => {
             const messagesById = new Map(
                 chatHistory.value.filter(message => message?.id).map(message => [message.id, message])
@@ -8218,6 +8395,9 @@ const app = createApp({
             showConfirmModal, confirmMessage, modelMode, isGeminiModel, isTruncationEnabled, isPresetEnabled, chatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, // Export for template
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, apiProviderOptions, selectedApiProvider, isCustomApiProvider, customApiProviderOptions, showApiProviderSelector, selectApiProvider, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeOptions, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
+            worldInfoSearchInput, worldInfoSearchQuery, worldInfoFilter, worldInfoPage, worldInfoPageSize, worldInfoJumpPage,
+            worldInfoStats, filteredWorldInfoItems, worldInfoPageCount, pagedWorldInfoItems, worldInfoRangeLabel,
+            canDragSortWorldInfo, setWorldInfoPage, jumpWorldInfoPage, clearWorldInfoFilters, moveWorldInfoToTop,
             activeTools, activeToolAggressivenessOptions: ACTIVE_TOOL_AGGRESSIVENESS_OPTIONS, editingActiveTool, normalizeActiveTools, isWebActiveTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,
             getToolCallModeText, hasThinkingOrTools, isMessageThinkingOrRunning, isThinkingSummaryOpen, toggleThinkingSummary, markThinkingSummaryDetailOpened, getTimelineSteps,
             isStyleFilterDetailsOpen, toggleStyleFilterDetails, getStyleFilterHitSegments,
@@ -8460,6 +8640,7 @@ const app = createApp({
                 showWorldInfoEditor.value = true;
             },
             editWorldInfo: (index) => {
+                if (!worldInfo.value[index]) return;
                 editingWorldInfo.id = index;
                 const data = JSON.parse(JSON.stringify(worldInfo.value[index]));
                 // Ensure defaults
@@ -8493,7 +8674,9 @@ const app = createApp({
 
             },
             deleteWorldInfo: (index) => {
+                if (!worldInfo.value[index]) return;
                 confirmAction('确定要删除这个世界书条目吗？此操作无法撤销。', () => {
+                    if (!worldInfo.value[index]) return;
                     worldInfo.value.splice(index, 1);
                     syncWorldInfoToCurrentCharacter();
                     showToast('世界书条目已删除', 'success');

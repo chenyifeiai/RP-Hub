@@ -1277,6 +1277,8 @@ label:is(:active, :focus-within) .settings-toggle::after { transition: transform
     background: var(--c-surface);
     box-shadow: var(--shadow-1);
     overflow-anchor: none;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 70px;
     transition: border-color var(--dur-2) ease, box-shadow var(--dur-2) ease, transform var(--dur-2) var(--ease-out);
 }
 .sortable-list-item:hover { border-color: var(--c-border-strong); box-shadow: var(--shadow-2); }
@@ -1316,6 +1318,7 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 .sortable-list-placeholder { opacity: 0.3; box-shadow: none; }
 .sortable-list-preview {
     opacity: 1 !important;
+    content-visibility: visible !important;
     border-color: rgb(var(--primary-300));
     box-shadow: var(--shadow-3);
     transform: scale(1.015);

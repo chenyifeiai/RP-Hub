@@ -1862,6 +1862,57 @@
             selected: { type: Set, required: true }
         },
         emits: ['close', 'select-all', 'deselect-all', 'toggle', 'confirm'],
+        data: () => ({
+            searchQuery: '',
+            page: 1,
+            pageSize: 50
+        }),
+        computed: {
+            filteredEntries() {
+                const list = Array.isArray(this.items) ? this.items : [];
+                const q = String(this.searchQuery || '').trim().toLowerCase();
+                if (!q) return list.map((item, index) => ({ item, index }));
+                const result = [];
+                for (let i = 0; i < list.length; i++) {
+                    const item = list[i];
+                    const title = String(item?.name || item?.comment || '').toLowerCase();
+                    if (title.includes(q)) {
+                        result.push({ item, index: i });
+                    }
+                }
+                return result;
+            },
+            totalPages() {
+                return Math.max(1, Math.ceil(this.filteredEntries.length / this.pageSize));
+            },
+            pagedEntries() {
+                const start = (this.page - 1) * this.pageSize;
+                return this.filteredEntries.slice(start, start + this.pageSize);
+            }
+        },
+        watch: {
+            show(val) {
+                if (val) {
+                    this.searchQuery = '';
+                    this.page = 1;
+                }
+            },
+            searchQuery() {
+                this.page = 1;
+            },
+            totalPages(total) {
+                if (this.page > total) this.page = total;
+            }
+        },
+        methods: {
+            selectFiltered() {
+                this.filteredEntries.forEach((entry) => {
+                    if (!this.selected.has(entry.index)) {
+                        this.$emit('toggle', entry.index);
+                    }
+                });
+            }
+        },
         template: `
             <modal-shell :show="show" overlay-class="z-[90] p-4"
                 panel-class="bg-white rounded-xl border border-gray-200 w-full max-w-lg flex flex-col shadow-2xl max-h-[80vh] overflow-hidden">
@@ -1871,26 +1922,44 @@
                             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
                         </button>
                     </div>
-                    <div class="p-2 border-b border-gray-100 flex justify-between items-center bg-white">
-                        <button @click="$emit('select-all')" class="px-3 py-1.5 text-xs font-bold text-primary-600 hover:bg-primary-50 rounded-lg transition-colors">全选</button>
-                        <span class="text-xs text-gray-500">已选: {{ selected.size }}</span>
-                        <button @click="$emit('deselect-all')" class="px-3 py-1.5 text-xs font-bold text-gray-500 hover:bg-gray-100 rounded-lg transition-colors">取消全选</button>
+                    <div v-if="items.length > 20" class="px-3 pt-2.5 pb-1 bg-white border-b border-gray-100 flex-shrink-0">
+                        <div class="relative">
+                            <input v-model="searchQuery" type="text" placeholder="搜索导出条目名称..."
+                                class="w-full pl-3 pr-8 py-1.5 text-xs bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500/30 focus:border-primary-400">
+                            <button v-if="searchQuery" type="button" @click="searchQuery = ''"
+                                class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-xs px-1">✕</button>
+                        </div>
+                    </div>
+                    <div class="p-2 border-b border-gray-100 flex justify-between items-center gap-2 bg-white flex-shrink-0">
+                        <div class="flex items-center gap-1">
+                            <button @click="$emit('select-all')" class="px-2.5 py-1.5 text-xs font-bold text-primary-600 hover:bg-primary-50 rounded-lg transition-colors">全选</button>
+                            <button v-if="searchQuery.trim() && filteredEntries.length > 0" type="button" @click="selectFiltered"
+                                class="px-2.5 py-1.5 text-xs font-bold text-primary-600 hover:bg-primary-50 rounded-lg transition-colors">全选搜索 ({{ filteredEntries.length }})</button>
+                        </div>
+                        <span class="text-xs text-gray-500">已选: {{ selected.size }} / {{ items.length }}</span>
+                        <button @click="$emit('deselect-all')" class="px-2.5 py-1.5 text-xs font-bold text-gray-500 hover:bg-gray-100 rounded-lg transition-colors">取消全选</button>
                     </div>
                     <div class="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-2">
-                        <div v-for="(item, index) in items" :key="index" @click="$emit('toggle', index)"
+                        <div v-if="pagedEntries.length === 0" class="py-10 text-center text-sm text-gray-400">没有匹配的条目</div>
+                        <div v-for="entry in pagedEntries" :key="entry.index" @click="$emit('toggle', entry.index)"
                             class="flex items-center p-4 rounded-lg border cursor-pointer transition-all select-none"
-                            :class="selected.has(index) ? 'bg-primary-50 border-primary-200' : 'bg-white border-gray-200 hover:border-primary-300'">
+                            :class="selected.has(entry.index) ? 'bg-primary-50 border-primary-200' : 'bg-white border-gray-200 hover:border-primary-300'">
                             <div class="flex-shrink-0 mr-4">
-                                <div :class="['w-6 h-6 rounded border flex items-center justify-center transition-colors', selected.has(index) ? 'bg-primary-600 border-primary-600' : 'bg-white border-gray-300']">
-                                    <svg v-if="selected.has(index)" class="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <div :class="['w-6 h-6 rounded border flex items-center justify-center transition-colors', selected.has(entry.index) ? 'bg-primary-600 border-primary-600' : 'bg-white border-gray-300']">
+                                    <svg v-if="selected.has(entry.index)" class="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"></path>
                                     </svg>
                                 </div>
                             </div>
                             <div class="flex-1 min-w-0">
-                                <div class="font-medium text-gray-900 truncate text-base">{{ item.name || item.comment || '未命名' }}</div>
+                                <div class="font-medium text-gray-900 truncate text-base">{{ entry.item.name || entry.item.comment || '未命名' }}</div>
                             </div>
                         </div>
+                    </div>
+                    <div v-if="totalPages > 1" class="px-3 py-2 border-t border-gray-100 bg-white flex items-center justify-between text-xs text-gray-500 flex-shrink-0">
+                        <button type="button" @click="page = Math.max(1, page - 1)" :disabled="page === 1" class="pagination-button">上一页</button>
+                        <span class="font-mono">{{ page }} / {{ totalPages }}</span>
+                        <button type="button" @click="page = Math.min(totalPages, page + 1)" :disabled="page === totalPages" class="pagination-button">下一页</button>
                     </div>
                     <div class="p-4 border-t border-gray-100 flex justify-end space-x-3 bg-gray-50/80 backdrop-blur-sm flex-shrink-0">
                         <button @click="$emit('close')" class="modal-secondary-button">取消</button>

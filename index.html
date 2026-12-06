@@ -2310,11 +2310,73 @@
                     </div>
                 </div>
 
-                <div id="worldinfo-list" class="sortable-list">
-                    <div v-for="(entry, index) in worldInfo" :key="getSortableItemKey(entry)"
-                        class="sortable-list-item" :class="{ 'is-off': !entry.enabled }">
+                <!-- WorldInfo Search, Filter & Page Toolbar -->
+                <div v-if="worldInfo.length > 0" id="worldinfo-toolbar"
+                    class="bg-white/75 backdrop-blur-sm p-3 rounded-2xl border border-gray-200 shadow-sm mb-3 space-y-2.5">
+                    <div class="flex items-center gap-2">
+                        <div class="relative flex-1 min-w-0">
+                            <svg class="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                            </svg>
+                            <input v-model="worldInfoSearchInput" type="text" placeholder="搜索世界书标题、关键词或正文..."
+                                class="w-full pl-9 pr-8 py-2 text-sm bg-gray-50/90 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary-500/30 focus:border-primary-400">
+                            <button v-if="worldInfoSearchInput" type="button" @click="worldInfoSearchInput = ''"
+                                class="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-xs px-1" title="清空搜索">✕</button>
+                        </div>
+                        <select v-model.number="worldInfoPageSize" aria-label="每页显示条数"
+                            class="px-2.5 py-2 text-xs font-semibold bg-gray-50/90 text-gray-700 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary-500/30">
+                            <option :value="30">30 条/页</option>
+                            <option :value="50">50 条/页</option>
+                            <option :value="100">100 条/页</option>
+                        </select>
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <button type="button" @click="worldInfoFilter = 'all'"
+                                :class="['px-2.5 py-1 rounded-lg border transition-colors', worldInfoFilter === 'all' ? 'bg-primary-600 text-white border-primary-600 font-semibold' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50']">
+                                全部 ({{ worldInfoStats.total }})
+                            </button>
+                            <button type="button" @click="worldInfoFilter = 'global'"
+                                :class="['px-2.5 py-1 rounded-lg border transition-colors', worldInfoFilter === 'global' ? 'bg-primary-600 text-white border-primary-600 font-semibold' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50']">
+                                全局 ({{ worldInfoStats.global }})
+                            </button>
+                            <button type="button" @click="worldInfoFilter = 'bound'"
+                                :class="['px-2.5 py-1 rounded-lg border transition-colors', worldInfoFilter === 'bound' ? 'bg-primary-600 text-white border-primary-600 font-semibold' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50']">
+                                绑定 ({{ worldInfoStats.bound }})
+                            </button>
+                            <button type="button" @click="worldInfoFilter = 'enabled'"
+                                :class="['px-2.5 py-1 rounded-lg border transition-colors', worldInfoFilter === 'enabled' ? 'bg-primary-600 text-white border-primary-600 font-semibold' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50']">
+                                已开启 ({{ worldInfoStats.enabled }})
+                            </button>
+                            <button type="button" @click="worldInfoFilter = 'disabled'"
+                                :class="['px-2.5 py-1 rounded-lg border transition-colors', worldInfoFilter === 'disabled' ? 'bg-primary-600 text-white border-primary-600 font-semibold' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50']">
+                                已关闭 ({{ worldInfoStats.disabled }})
+                            </button>
+                        </div>
+                        <span class="text-gray-500 font-medium">{{ worldInfoRangeLabel }}</span>
+                    </div>
+                    <div v-if="!canDragSortWorldInfo" class="text-[11px] text-amber-600">
+                        筛选或搜索状态下已暂停拖动排序，切回“全部”且清空搜索后可拖动调整顺序。
+                    </div>
+                </div>
+
+                <div v-if="worldInfo.length === 0" class="py-12 text-center text-sm text-gray-400 bg-white/60 rounded-2xl border border-dashed border-gray-200">
+                    暂无世界书条目，点击右上角“+”新建或导入
+                </div>
+                <div v-else-if="pagedWorldInfoItems.length === 0" class="py-12 text-center text-sm text-gray-500 bg-white/60 rounded-2xl border border-dashed border-gray-200 space-y-3">
+                    <p>当前筛选或搜索条件下没有匹配的世界书条目</p>
+                    <button type="button" @click="clearWorldInfoFilters"
+                        class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-primary-600 text-white hover:bg-primary-700">
+                        清除筛选条件
+                    </button>
+                </div>
+
+                <div v-show="pagedWorldInfoItems.length > 0" id="worldinfo-list" class="sortable-list">
+                    <div v-for="item in pagedWorldInfoItems" :key="getSortableItemKey(item.entry)"
+                        class="sortable-list-item" :class="{ 'is-off': !item.entry.enabled }">
                         <div class="sortable-item-main">
-                            <div class="sortable-list-handle" title="拖动排序">
+                            <div class="sortable-list-handle" :class="{ 'opacity-30 cursor-not-allowed': !canDragSortWorldInfo }"
+                                :title="canDragSortWorldInfo ? '拖动排序' : '筛选/搜索模式下暂停拖动'">
                                 <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                         d="M4 8h16M4 16h16"></path>
@@ -2322,27 +2384,34 @@
                             </div>
                             <div class="min-w-0">
                                 <div class="sortable-item-heading">
-                                    <h3 class="truncate">{{ entry.comment || '未命名条目' }}</h3>
+                                    <h3 class="truncate">{{ item.entry.comment || '未命名条目' }}</h3>
                                     <span class="meta-badge meta-badge--desktop"
-                                        :class="entry.scope === 'global' ? 'meta-badge--global' : 'meta-badge--bound'">
-                                        {{ entry.scope === 'global' ? '全局' : '绑定' }}
+                                        :class="item.entry.scope === 'global' ? 'meta-badge--global' : 'meta-badge--bound'">
+                                        {{ item.entry.scope === 'global' ? '全局' : '绑定' }}
                                     </span>
                                 </div>
                             </div>
                         </div>
                         <div class="sortable-item-actions">
                             <label class="relative inline-flex items-center cursor-pointer">
-                                <input type="checkbox" :checked="entry.enabled"
-                                    @change="setWorldInfoEnabled(entry, $event.target.checked, $event)" class="settings-toggle-input sr-only">
+                                <input type="checkbox" :checked="item.entry.enabled"
+                                    @change="setWorldInfoEnabled(item.entry, $event.target.checked, $event)" class="settings-toggle-input sr-only">
                                 <div class="settings-toggle"></div>
                             </label>
                             <div class="sortable-item-buttons">
-                                <button @click="editWorldInfo(index)"
+                                <button v-if="canDragSortWorldInfo && worldInfoPageCount > 1 && item.index > 0"
+                                    type="button" @click="moveWorldInfoToTop(item.index)"
+                                    class="item-action-button" title="移到第 1 条">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 11l7-7 7 7M5 19l7-7 7 7"></path>
+                                    </svg>
+                                </button>
+                                <button @click="editWorldInfo(item.index)"
                                     class="item-action-button item-action-button--edit"
                                     title="编辑">
                                     <svg class="w-5 h-5" fill="none" stroke="currentColor"><use href="#icon-edit"></use></svg>
                                 </button>
-                                <button @click="deleteWorldInfo(index)"
+                                <button @click="deleteWorldInfo(item.index)"
                                     class="item-action-button item-action-button--delete"
                                     title="删除">
                                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2354,6 +2423,17 @@
                             </div>
                         </div>
                     </div>
+                </div>
+
+                <div v-if="worldInfoPageCount > 1" class="mt-4 flex flex-wrap items-center justify-center gap-3">
+                    <pagination-controls :current="worldInfoPage" :total="worldInfoPageCount"
+                        label="世界书分页" @change="setWorldInfoPage"></pagination-controls>
+                    <form v-if="worldInfoPageCount > 5" @submit.prevent="jumpWorldInfoPage" class="flex items-center gap-1.5 text-xs text-gray-500">
+                        <span>跳至</span>
+                        <input v-model="worldInfoJumpPage" type="number" min="1" :max="worldInfoPageCount" placeholder="页码"
+                            class="w-16 px-2 py-1 text-center bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500/30">
+                        <button type="submit" class="pagination-button">确定</button>
+                    </form>
                 </div>
             </div>
 
